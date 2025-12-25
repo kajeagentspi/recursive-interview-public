@@ -1,5 +1,5 @@
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 # Domain models
@@ -81,3 +81,24 @@ class AIWorkoutProgram(BaseModel):
     name: str
     days: list[AIWorkoutDay]
     suggestions: Optional[list[AIWorkoutItemSuggestion]] = None
+
+class FitFlowGenerateRequest(BaseModel):
+    equipment_list: List[str]
+    focus_area_id: str
+
+    @field_validator("focus_area_id")
+    @classmethod
+    def validate_focus_area(cls, v: str) -> str:
+        valid_areas = {"legs", "chest", "back", "shoulders", "core", "full body", "arms"}
+        if v.lower() not in valid_areas:
+            raise ValueError(f"Invalid focus_area_id. Must be one of: {', '.join(sorted(valid_areas))}")
+        return v.lower()
+
+    @field_validator("equipment_list")
+    @classmethod
+    def validate_equipment(cls, v: List[str]) -> List[str]:
+        valid_equipment = {"barbell", "pull-up bar", "dumbbells", "jump rope", "bench", "bodyweight", "none"}
+        invalid = [item for item in v if item.lower() not in valid_equipment]
+        if invalid:
+            raise ValueError(f"Invalid equipment items: {', '.join(invalid)}. Must be from: {', '.join(sorted(valid_equipment))}")
+        return [item.lower() for item in v]

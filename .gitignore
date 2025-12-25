@@ -1,2 +1,13 @@
 .env
+.venv
 !.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pem
+
+# Node
+node_modules/
+.frontend.pid

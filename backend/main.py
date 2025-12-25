@@ -19,10 +19,15 @@ from backend.schemas import (
     ChatResult,
     AIWorkoutPlan,
     AIWorkoutProgram,
+    FitFlowGenerateRequest,
 )
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import Depends
+
 
 # Services
 from backend.services.exercises import load_exercises_from_uri
+from backend.services.workout_generator import generate_workout_with_llm, validate_workout
 
 # Optional AI client
 try:
@@ -103,6 +108,12 @@ else:
         Exercise(id=11, name="Lunge", muscle_group="Legs", equipment=None, type="strength"),
         Exercise(id=12, name="Bicep Curl", muscle_group="Arms", equipment="Dumbbells", type="strength"),
         Exercise(id=13, name="Tricep Dip", muscle_group="Arms", equipment="Bench", type="strength"),
+        Exercise(id=14, name="Russian Twist", muscle_group="Core", equipment=None, type="strength"),
+        Exercise(id=15, name="Leg Raise", muscle_group="Core", equipment=None, type="strength"),
+        Exercise(id=16, name="Mountain Climber", muscle_group="Core", equipment=None, type="cardio"),
+        Exercise(id=17, name="Lateral Raise", muscle_group="Shoulders", equipment="Dumbbells", type="strength"),
+        Exercise(id=18, name="Hammer Curl", muscle_group="Arms", equipment="Dumbbells", type="strength"),
+        Exercise(id=19, name="Glute Bridge", muscle_group="Legs", equipment=None, type="strength"),
     ]
     logger.info("Loaded %d seed exercises (remote source unavailable)", len(EXERCISES))
 
@@ -371,6 +382,90 @@ def delete_workout(workout_id: int):
         raise HTTPException(status_code=404, detail="Workout not found")
     logger.info("Deleted workout id=%d", workout_id)
     return
+
+
+# -------------------------
+# FitFlow Routes
+# -------------------------
+security = HTTPBearer()
+
+@app.post("/v1/fitflow/generate")
+def fitflow_generate(
+    payload: FitFlowGenerateRequest,
+    token: HTTPAuthorizationCredentials = Depends(security)
+):
+    expected_token = os.getenv("EXERCISES_BEARER_TOKEN")
+    if token.credentials != expected_token:
+        logger.warning("FitFlow generate rejected: invalid bearer token")
+        raise HTTPException(status_code=401, detail="Invalid or missing bearer token")
+
+    logger.info(
+        "FitFlow generate request received: "
+        "equipment_list=%s, focus_area_id=%s, requester_token_prefix=%s",
+        payload.equipment_list,
+        payload.focus_area_id,
+        token.credentials[:8] if token.credentials else "None"
+    )
+
+    if not client:
+        logger.error("FitFlow generate failed: OpenAI client not configured")
+        raise HTTPException(status_code=500, detail="AI client not configured")
+
+    # Filter exercises by equipment
+    equipment_set = {e.lower() for e in payload.equipment_list}
+    available = []
+    
+    for e in EXERCISES:
+        ex_equip = (e.equipment or "").lower()
+        # If no equipment provided, only allow bodyweight (None or "bodyweight")
+        if not equipment_set:
+            if not ex_equip or ex_equip == "bodyweight":
+                available.append(e)
+        else:
+            # If equipment provided, allow matching equipment OR bodyweight
+            if not ex_equip or ex_equip == "bodyweight" or ex_equip in equipment_set:
+                available.append(e)
+
+    if not available:
+        logger.warning("FitFlow generate: No exercises found for equipment=%s", equipment_set)
+        raise HTTPException(status_code=400, detail="No exercises found for the selected equipment.")
+
+    logger.debug("FitFlow generate: Filtered exercise pool size=%d", len(available))
+
+    try:
+        # Generate with LLM
+        workout_data = generate_workout_with_llm(
+            client=client,
+            model=OPENAI_MODEL_DEFAULT,
+            request=payload,
+            available_exercises=available
+        )
+
+        # Validate
+        errors = validate_workout(workout_data, payload, EXERCISES)
+        if errors:
+            logger.warning("FitFlow generation validation failed: %s", errors)
+            # User requirement: if generation fails or violates constraints, return 500
+            raise HTTPException(
+                status_code=500, 
+                detail={
+                    "message": "Generated workout failed validation constraints",
+                    "errors": errors,
+                    "workout": workout_data
+                }
+            )
+
+        return {
+            "status": "success",
+            "message": "Workout generated successfully",
+            "workout": workout_data
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("FitFlow generate failed: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 # Root endpoint
